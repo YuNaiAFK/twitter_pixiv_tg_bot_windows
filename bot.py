@@ -4280,7 +4280,7 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         + (f"（自架伺服器：{'本機模式' if can_upload_by_path() else '遠端模式'}）"
            if LOCAL_API_SERVER else "（公開 API）"),
         f"• 連結冷卻時間：{USER_COOLDOWN_SECONDS} 秒（按鈕不受此限制）",
-        "• 同一使用者同時只能有一個請求在處理中",
+        "• EH 不同畫廊可並行，同一畫廊的操作不可重複執行",
         "• 套件漏洞檢查：/audit",
     ]
     if BLOCKED_USER_IDS:
@@ -6056,6 +6056,7 @@ async def handle_ehentai_gallery(message, url: str, user) -> bool:
 from contextvars import ContextVar
 
 _eh_owner = ContextVar("eh_owner", default=None)
+_eh_gallery_job = ContextVar("eh_gallery_job", default=None)
 
 
 def eh_button(data: str, owner=None) -> str:
@@ -6124,9 +6125,10 @@ async def handle_regenerate(update: Update, query, user, gid: str, token: str) -
         await query.answer("此機器人目前不允許你的帳號使用。", show_alert=True)
         return
 
-    with RequestGuard(user.id) as guard:
+    job_key = (query.message.chat_id, _eh_owner.get() or user.id, gid, token)
+    with RequestGuard(job_key) as guard:
         if not guard.ok:
-            await query.answer(busy_message(user.id), show_alert=True)
+            await query.answer(busy_message(job_key), show_alert=True)
             return
         if gallery_semaphore.locked():
             await query.answer(
@@ -6377,16 +6379,18 @@ async def handle_gallery_callback(update: Update, context: ContextTypes.DEFAULT_
     cancel_idle(message.chat_id, message.message_id)
 
     if mode == "stop":
-        stopped = stop_running_download((message.chat_id, owner_id))
+        stopped = stop_running_download((message.chat_id, owner_id, gid, token))
         await query.answer("已停止下載。" if stopped else "目前沒有進行中的下載。",
                            show_alert=not stopped)
         return
 
     if mode == "regen":
         owner_context = _eh_owner.set(owner_id)
+        job_context = _eh_gallery_job.set((gid, token))
         try:
             await handle_regenerate(update, query, user, gid, token)
         finally:
+            _eh_gallery_job.reset(job_context)
             _eh_owner.reset(owner_context)
         return
 
@@ -6400,14 +6404,17 @@ async def handle_gallery_callback(update: Update, context: ContextTypes.DEFAULT_
 
     # Refused only while a request is genuinely running, so pressing a second
     # button as soon as the first finishes works immediately.
-    with RequestGuard(user.id) as guard:
+    job_key = (message.chat_id, owner_id, gid, token)
+    with RequestGuard(job_key) as guard:
         if not guard.ok:
-            await query.answer(busy_message(user.id), show_alert=True)
+            await query.answer(busy_message(job_key), show_alert=True)
             return
         owner_context = _eh_owner.set(owner_id)
+        job_context = _eh_gallery_job.set((gid, token))
         try:
             await run_gallery_action(query, message, user, mode, gallery_url, gid, token)
         finally:
+            _eh_gallery_job.reset(job_context)
             _eh_owner.reset(owner_context)
 
     return
@@ -7731,6 +7738,9 @@ def register_running_download(chat_id: int | tuple[int, int], process: subproces
 
 def eh_stop_key(chat_id):
     owner = _eh_owner.get()
+    gallery = _eh_gallery_job.get()
+    if gallery is not None:
+        return (chat_id, owner, *gallery)
     return chat_id if owner is None else (chat_id, owner)
 
 
@@ -7753,7 +7763,7 @@ def register_running_stop(chat_id: int, stop_event=None) -> None:
         _running_downloads[chat_id] = (None, stop_event)
 
 
-def stop_running_download(chat_id: int | tuple[int, int]) -> bool:
+def stop_running_download(chat_id: int | tuple) -> bool:
     """
     Stop the download for a chat, if one is running. Returns whether anything was
     asked to stop.
