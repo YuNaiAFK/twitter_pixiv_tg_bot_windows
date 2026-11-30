@@ -3688,6 +3688,16 @@ def admin_only(handler):
             return
 
         if user_is_admin(user.id):
+            private_only = handler.__name__ in {
+                "authorized_command", "blocked_command", "promote_command", "demote_command",
+                "lock_command", "lock_group_command", "cookies_command", "cache_command",
+                "status_command", "audit_command",
+            }
+            group_target = (handler.__name__ in {"grant_command", "revoke_command"}
+                            and bool(getattr(context, "args", None)))
+            if getattr(chat, "type", None) != "private" and (private_only or group_target):
+                await message.reply_text("請在與 Bot 的私聊中使用這個管理指令。")
+                return
             return await handler(update, context)
 
         if not AUTHORIZATION.admins:
@@ -4395,28 +4405,9 @@ async def authorized_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
     command itself is admin_only now, since the list it reports on is the blocklist.
     """
     user = update.effective_user
-    if user is not None and not user_is_admin(user.id):
-        # Everything except the admin roster.
-        extra = []
-        if AUTHORIZATION.blocked:
-            extra.append(f"• 已封鎖使用者（{len(AUTHORIZATION.blocked)}）：" +
-                         ", ".join(str(uid) for uid in sorted(AUTHORIZATION.blocked)))
-        else:
-            extra.append("• 已封鎖使用者：無（所有人都可以解析）")
-        if AUTHORIZATION.groups:
-            extra.append(f"• 已授權群組（{len(AUTHORIZATION.groups)}）：" +
-                         ", ".join(str(cid) for cid in sorted(AUTHORIZATION.groups)))
-        else:
-            extra.append("• 已授權群組：無")
-        extra.append(f"• 私訊模式：{AUTHORIZATION.mode_label}")
-        extra.append(f"• 群組模式：{AUTHORIZATION.group_mode_label}")
-        await update.effective_message.reply_text(
-            "授權狀態：\n" + "\n".join(extra) +
-            "\n• 管理員名單僅限管理員查看。")
+    if user is None or not user_is_admin(user.id) or getattr(update.effective_chat, "type", None) != "private":
         return
-    await update.effective_message.reply_text(
-        "授權狀態：\n" + authorization_report()
-    )
+    await update.effective_message.reply_text("授權狀態：\n" + authorization_report())
 
 
 async def authorization_reply(message, text: str, *, saved: bool = True):
@@ -4447,7 +4438,6 @@ async def grant_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_type = getattr(chat, "type", None)
     in_group = chat_type in {"group", "supergroup"}
     args = getattr(context, "args", None) or []
-    anonymous = getattr(message, "sender_chat", None) is not None
 
     # No argument inside a group means the group itself, which is the common case
     # and cannot be expressed by typing an ID the operator does not know.
@@ -4456,13 +4446,10 @@ async def grant_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if chat_id is None:
             await message.reply_text("讀不到這個群組的 ID，無法授權。")
             return
-        changed = AUTHORIZATION.grant_group(chat_id)
+        AUTHORIZATION.grant_group(chat_id)
         saved = save_authorization()
-        note = "已授權這個群組，群組內所有人都可以解析。" if changed \
-            else "這個群組本來就已授權。"
-        warning = "" if saved else "\n⚠ 無法寫入授權檔，這個變更在重新啟動後會消失。"
-        await authorization_reply(message,
-            f"{note}{warning}" + ("" if anonymous else f"\n\n{authorization_report()}"), saved=saved)
+        warning = "" if saved else "\n⚠ 無法儲存授權，重新啟動後會失效。"
+        await authorization_reply(message, f"已授權本群使用{warning}", saved=saved)
         return
 
     target = parse_target_user(context)
@@ -4517,10 +4504,7 @@ async def revoke_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         saved = save_authorization()
         note = "已移除這個群組的授權。" if changed else "這個群組本來就不在授權名單中。"
         warning = "" if saved else "\n⚠ 無法寫入授權檔，這個變更在重新啟動後會消失。"
-        if not AUTHORIZATION.groups and not AUTHORIZATION.group_locked:
-            note += "\n（已授權群組變成空的，現在所有群組都可以解析）"
-        await message.reply_text(
-            f"{note}{warning}" + ("" if anonymous else f"\n\n{authorization_report()}"))
+        await message.reply_text(f"{note}{warning}")
         return
 
     target = parse_target_user(context)

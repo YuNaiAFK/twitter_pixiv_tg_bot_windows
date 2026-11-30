@@ -56,6 +56,16 @@ class AnonymousAdminTests(unittest.TestCase):
         self.update.effective_user.id = 42
         self.run_command("restart_command").assert_awaited_once()
 
+    def test_named_admin_cannot_publish_private_reports_in_group(self):
+        self.message.sender_chat = None
+        self.update.effective_user.id = 42
+        for name in ("authorized_command", "blocked_command", "status_command", "cache_command"):
+            self.run_command(name).assert_not_awaited()
+        self.run_command("grant_command", ["123"]).assert_not_awaited()
+        self.run_command("grant_command").assert_awaited_once()
+        self.update.effective_chat.type = "private"
+        self.run_command("authorized_command").assert_awaited_once()
+
     def test_anonymous_group_responses_do_not_expose_global_lists(self):
         tree = ast.parse(Path(__file__).with_name("bot.py").read_text(encoding="utf-8-sig"))
         report = Mock(side_effect=AssertionError("global report must stay private"))
