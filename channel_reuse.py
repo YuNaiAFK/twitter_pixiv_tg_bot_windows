@@ -1,10 +1,12 @@
 """沿用 EH 發布頻道中已有相同來源連結的訊息。"""
+import asyncio
 import logging
 import re
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from channel_links import ChannelCheckError
 
 logger = logging.getLogger(__name__)
+CHANNEL_REUSE_TIMEOUT = 12.0
 
 
 async def reuse(message, status, source_url, user_id, runtime):
@@ -25,9 +27,14 @@ async def reuse(message, status, source_url, user_id, runtime):
     ], [InlineKeyboardButton("取消", callback_data=f"eh|cancel|u{user_id}")]])
     from channel_links import ChannelLinkChecker
     batched = isinstance(publisher.duplicate_check, ChannelLinkChecker)
+    deadline = asyncio.get_running_loop().time() + CHANNEL_REUSE_TIMEOUT
     if batched:
         try:
-            match = await publisher.duplicate_check.find_first(publisher.channels, source_url)
+            async with asyncio.timeout_at(deadline):
+                match = await publisher.duplicate_check.find_first(publisher.channels, source_url)
+        except TimeoutError:
+            logger.warning("EH 頻道查詢逾時；繼續其他來源")
+            return False
         except ChannelCheckError as exc:
             logger.warning("EH 頻道批次查詢失敗（%s）；繼續其他來源", exc)
             return False
@@ -39,7 +46,11 @@ async def reuse(message, status, source_url, user_id, runtime):
     for channel_id, prefetched in targets:
         try:
             # 與發布查重共用同一份增量索引，直接比對正規化 EH 來源連結。
-            found = prefetched if batched else await publisher.duplicate_check(channel_id, message.chat.id, [], source_url)
+            async with asyncio.timeout_at(deadline):
+                found = prefetched if batched else await publisher.duplicate_check(channel_id, message.chat.id, [], source_url)
+        except TimeoutError:
+            logger.warning("EH 頻道查詢逾時；繼續其他來源")
+            return False
         except ChannelCheckError as exc:
             logger.warning("EH 頻道查詢未完成（%s）；繼續其他來源", exc)
             continue

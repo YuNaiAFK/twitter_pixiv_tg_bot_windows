@@ -20,6 +20,16 @@ class ReuseTests(unittest.IsolatedAsyncioTestCase):
             self.status.delete.assert_awaited_once()
             offer.assert_awaited_once()
             self.assertEqual(offer.await_args.kwargs["excluded_channels"], {-1001})
+    async def test_timeout_falls_back(self):
+        import asyncio
+        runtime = self.setup_case()
+        async def stalled(*args):
+            await asyncio.Future()
+        self.publisher.duplicate_check.side_effect = stalled
+        with patch("channel_reuse.CHANNEL_REUSE_TIMEOUT", 0.01):
+            self.assertFalse(await reuse(self.message, self.status, "https://e-hentai.org/g/123/abc/", 1, runtime))
+        self.bot.copy_message.assert_not_awaited()
+
     async def test_miss_falls_back(self):
         runtime=self.setup_case(None)
         self.assertFalse(await reuse(self.message,self.status,"https://e-hentai.org/g/123/abc/",2,runtime))
