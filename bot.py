@@ -6395,7 +6395,13 @@ async def handle_gallery_callback(update: Update, context: ContextTypes.DEFAULT_
         return
 
     if mode == "cancel":
-        await query.answer("已取消。")
+        try:
+            await query.answer("已取消。")
+        except BadRequest as exc:
+            error = str(exc).casefold()
+            if "query is too old" not in error and "query id is invalid" not in error:
+                raise
+            logger.debug("EH 取消按鈕回應已逾時，仍隱藏按鈕")
         try:
             await message.edit_reply_markup(reply_markup=None)
         except TelegramError:
