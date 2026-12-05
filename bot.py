@@ -3954,15 +3954,21 @@ async def cache_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
                          if ARCHIVE_CACHE_DIR.is_dir() else [])
         removed = await asyncio.to_thread(delete_files_quietly, cached_files)
         archives = await asyncio.to_thread(delete_files_quietly, archive_files)
+        _regenerate_cache.clear()
+        ehentai._cookie_header_cache.clear()
         PARSE_CACHE.entries.clear()
+        PARSE_CACHE.hits = PARSE_CACHE.misses = 0
         try:
             PARSE_CACHE.path.unlink(missing_ok=True)
         except OSError:
-            pass
+            logger.warning("無法移除解析快取檔", exc_info=True)
+            parse_status = "無法移除解析快取檔；請檢查檔案權限，重啟後可能讀到舊快取。"
+        else:
+            parse_status = "已清除解析與記憶體快取；下次解析會重新下載。"
         await message.reply_text(
-            f"已清除解析快取：{removed} 個檔案。\n"
+            f"已清除下載快取：{removed} 個檔案。\n"
             f"已清除歸檔快取：{archives} 個檔案。\n"
-            "下次解析會重新下載。"
+            + parse_status
         )
         return
 
@@ -8300,16 +8306,12 @@ def _download_archive_parallel(headers: dict, download_url: str, target: Path,
     with ThreadPoolExecutor(max_workers=workers) as pool:
         list(pool.map(fetch_range, enumerate(ranges, 1)))
 
-    # Checked before the stop test on purpose. A genuine stop leaves a partial file,
-    # which the caller discards - but **nothing at all** written is not a partial
-    # download, it is a failed one, and reporting it as a short read would let the
-    # caller send a 0-byte archive. That is what happened when an expired archive URL
-    # made every range fail while a stop was arriving.
+    # An early cancellation can happen before the first byte arrives.
+    if stopped():
+        return written
     if written == 0:
         raise ehentai.EhentaiError(
             "官方歸檔沒有任何分段下載成功（下載連結可能已過期，請重新取得）。")
-    if stopped():
-        return written
     if failed_ranges:
         raise ehentai.EhentaiError(
             f"官方歸檔有 {len(failed_ranges)} 個分段下載失敗，"

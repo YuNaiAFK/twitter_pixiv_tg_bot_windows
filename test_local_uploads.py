@@ -389,6 +389,21 @@ class HandlerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sent.media.filename, "00001.jpg")
         self.assertFalse((self.root / "batch0").exists())
 
+    async def test_b2_only_uses_b2_budget_without_r2_switch(self):
+        await self.collect(self.update("work.png"), None)
+        b2 = r2.R2Settings("account", "key", "secret", "bucket",
+                           "https://img.example", provider="B2")
+        used = r2.B2_LIMIT_BYTES - 1024
+        with (patch.object(r2, "r2_settings", return_value=None),
+              patch.object(r2, "b2_settings", return_value=b2),
+              patch.object(r2, "storage_usage", return_value=(used, 1)),
+              patch.object(r2, "upload_many", side_effect=self.upload_ok) as upload):
+            await self.publish(self.update(), None)
+        self.assertIs(upload.call_args.kwargs["settings"], b2)
+        self.assertEqual(upload.call_args.kwargs["budget"], r2.B2_LIMIT_BYTES)
+        self.assertEqual(upload.call_args.kwargs["already_used"], used)
+        self.create_page.assert_called_once_with("work", ["https://img.example/0"])
+
     async def test_archive_publish_uses_archive_filename(self):
         with io.BytesIO() as buffer:
             with zipfile.ZipFile(buffer, "w") as archive:

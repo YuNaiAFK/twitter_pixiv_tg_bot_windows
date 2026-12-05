@@ -391,12 +391,12 @@ def register(application, runtime):
                     cleanup_batch(batch)
                     return
                 import r2
-                settings = r2.r2_settings()
-                if settings is None:
-                    raise ValueError("尚未設定 R2，無法製作本機檔案預覽")
                 fallback = r2.b2_settings()
+                settings = r2.r2_settings() or fallback
+                if settings is None:
+                    raise ValueError("尚未設定可用圖床，無法製作本機檔案預覽")
                 read_usage = r2.storage_usage if fallback is not None else r2.bucket_usage
-                allowance = r2.limit_bytes()
+                allowance = r2.B2_LIMIT_BYTES if settings.provider == "B2" else r2.limit_bytes()
                 entries = await asyncio.to_thread(prepare_inputs, batch.records, batch.root / "prepared")
                 batch.cover = entries[0][1]
                 lookup_failures = 0
@@ -417,7 +417,7 @@ def register(application, runtime):
                             lookup_failures = 0
                         else:
                             await asyncio.sleep(2 ** lookup_failures)
-                if used >= allowance and fallback is not None:
+                if used >= allowance and fallback is not None and settings.provider == "R2":
                     settings = fallback
                     allowance = r2.B2_LIMIT_BYTES
                     used, _ = await asyncio.to_thread(read_usage, settings)
