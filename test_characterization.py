@@ -141,7 +141,7 @@ def _drop_is_silent(notices: bool = False) -> bool:
 
 
 def _drop_explains_when_enabled() -> bool:
-    """The same link must produce a message when notices are on."""
+    """Unsupported links remain silent even with a legacy notice setting."""
     import asyncio
 
     class Msg:
@@ -185,7 +185,7 @@ def _drop_explains_when_enabled() -> bool:
         update = Upd()
         asyncio.run(asyncio.wait_for(bot.handle_message(update, None), timeout=30))
         said = " ".join(update.effective_message.texts)
-        return "使用者頁面" in said
+        return not said
     except Exception:  # noqa: BLE001
         return False
     finally:
@@ -4718,7 +4718,7 @@ check("notices are silent by default",
       "an unsupported link must produce no message at all")
 check("the notice is a documented opt-in",
       _env_flag_documented("REPLY_UNSUPPORTED_LINKS"),
-      "an operator needs a way to see why a link was dropped")
+      "legacy settings must not trigger unsolicited replies")
 # Asserted as BEHAVIOUR, not as the presence of an `if`. Flipping the code default while
 # .env still said 0 left the earlier check passing, because the environment wins - so the
 # question that matters is whether a drop reaches the chat, and that is driven directly.
@@ -5061,9 +5061,9 @@ check("the exception path uses the same rule too",
       # was the one answering "解析失敗" to a private work.
       inspect.getsource(bot.handle_message).count("report_empty_download(") >= 2,
       "the non-zero exit path is where private works landed")
-check("the same drop DOES explain itself when notices are on",
+check("unsupported links stay silent with the legacy notice setting",
       _drop_explains_when_enabled(),
-      "an operator needs a way to see why a link was dropped")
+      "legacy settings must not trigger unsolicited replies")
 
 # --- Host aliases were separate cache entries, so one link downloaded twice ---
 

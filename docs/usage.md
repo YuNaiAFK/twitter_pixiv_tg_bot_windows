@@ -26,7 +26,7 @@ X／Twitter 結果以「原始連結」超連結文字嵌入來源網址，可�
 | `x.com` / `twitter.com` 作品連結 | 下載媒體；圖片以相簿送出 |
 | `pixiv.net` 作品連結 | 下載作品，以**原始檔案**相簿送出 |
 | `e-hentai.org` / `exhentai.org` 畫廊連結 | 顯示畫廊資訊與標籤，附四個動作按鈕 |
-| 其他網站的連結 | 預設**沉默**；`REPLY_UNSUPPORTED_LINKS=1` 時回覆 `SUPPORTED_SITES_NOTICE` |
+| 其他網站的連結 | 一律靜默略過 |
 | `t.me` 邀請／公開連結 | 說明它不會加入，也不會替這類連結分類 |
 | 一則訊息含多個連結 | X/Twitter 或 Pixiv 作品連結優先，其次是畫廊連結 |
 
@@ -288,16 +288,8 @@ REQUEST_STALE_SECONDS=1800 # 請求沒釋放名額就卡死時，回收它
 資訊沒有消失：它在主控台日誌與 `restart.log` 裡，`/cookies` 也能隨時回報憑證狀態。
 `@BotFather` 的隱私模式步驟刻意**不出現在任何聊天回覆裡**，因為那是部署細節。
 
-**不支援的連結預設沉默**（`REPLY_UNSUPPORTED_LINKS=0`）：公開群組裡對每一則無法解析的連結都回話，
-只是在沒被邀請的對話裡製造噪音。想換成別的訊息，或想在看連結是真的不支援、還是被誤判時打開它：
+不支援的連結一律靜默略過，不啟動下載器。
 
-```ini
-SUPPORTED_SITES_NOTICE=目前只支援 X/Twitter、Pixiv 與 e-hentai 連結。
-REPLY_UNSUPPORTED_LINKS=1
-```
-
-沉默之所以安全，是因為**分類照樣會跑**：不是貼文的 X 連結仍會在啟動下載器之前被辨識並丟掉，
-否則「沉默」會變成等三分鐘然後什麼都沒聽到。
 
 ### /restart
 

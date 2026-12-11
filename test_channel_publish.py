@@ -211,6 +211,7 @@ class ChannelPublishTests(unittest.IsolatedAsyncioTestCase):
     async def test_real_parse_flow_offers_for_fresh_and_cached_results(self):
         tree = ast.parse(Path(__file__).with_name("bot.py").read_text(encoding="utf-8-sig"))
         function = next(node for node in tree.body if isinstance(node, ast.AsyncFunctionDef) and node.name == "handle_message")
+        one = next(node for node in tree.body if isinstance(node, ast.AsyncFunctionDef) and node.name == "handle_one_link")
         status = NS(edit_text=AsyncMock(), delete=AsyncMock())
         cache = Mock()
         cache.lookup.return_value = None
@@ -226,7 +227,7 @@ class ChannelPublishTests(unittest.IsolatedAsyncioTestCase):
         namespace = dict(Update=object, ContextTypes=NS(DEFAULT_TYPE=object), asyncio=asyncio,
             logger=logging.getLogger("channel-flow-test"), shutil=shutil, subprocess=subprocess,
             CHANNEL_PUBLISHER=self.publisher, extract_urls=lambda text: [text],
-            user_is_allowed=lambda *args: True, classify_telegram_link=lambda url: False,
+            user_is_allowed=lambda *args: True, normalize_cache_key=str.lower,
             detect_media_platform=lambda url: "twitter", gallery_url=lambda text: None,
             classify_link=lambda url: ("tweet", ""), is_parseable_kind=lambda kind: True,
             PARSE_CACHE=cache, apply_cooldown=lambda user: 0, send_status=AsyncMock(return_value=status),
@@ -236,7 +237,7 @@ class ChannelPublishTests(unittest.IsolatedAsyncioTestCase):
             source_link_options=lambda: None, remember_media_parse=lambda *args: None,
             cleanup_request_messages=AsyncMock(), send_cached_media=cached,
             TimedOut=TimedOut, TelegramError=RuntimeError)
-        exec(compile(ast.Module(body=[function], type_ignores=[]), "<actual-handle-message>", "exec"), namespace)
+        exec(compile(ast.Module(body=[function, one], type_ignores=[]), "<actual-handle-message>", "exec"), namespace)
         update = NS(effective_message=self.message, effective_user=NS(id=1))
         await namespace["handle_message"](update, self.context)
         self.assertEqual(len(self.publisher.pending), 1)

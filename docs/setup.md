@@ -62,7 +62,7 @@ ATTACH_SOURCE_LINK=1
 SOURCE_LABEL=原始連結
 DELETE_STATUS_MESSAGE=1
 SUPPORTED_SITES_NOTICE=目前只支援 X/Twitter、Pixiv 與 e-hentai 連結。
-REPLY_UNSUPPORTED_LINKS=0  # 0 = 沉默
+# 舊版 REPLY_UNSUPPORTED_LINKS 已停用；不支援的連結一律靜默。
 # 憑證
 TWITTER_COOKIES=cookies/twitter.txt
 PIXIV_REFRESH_TOKEN=
@@ -278,7 +278,6 @@ EHENTAI_COOKIES=cookies/ehentai.txt
 | `ATTACH_SOURCE_LINK` | `1` | 附上原始連結 |
 | `SOURCE_LABEL` | `原始連結` | 那個前綴的文字 |
 | `DELETE_STATUS_MESSAGE` | `1` | 完成後刪掉「正在解析……」那則 |
-| `REPLY_UNSUPPORTED_LINKS` | `0` | `0` = 不支援的連結完全靜默 |
 | `AUTH_GROUP_LOCKED` | `0` | `1` = 只允許授權過的群組 |
 | `EXPIRY_WARN_DAYS` | `14` | 憑證還剩幾天開始警告 |
 

@@ -386,14 +386,8 @@ BOT_SHORT_DESCRIPTION = os.getenv(
 # explanation of what the page is. In a public group every unsupported link would otherwise
 # produce a message, which is noise in a conversation the bot was not invited into.
 #
-# Set REPLY_UNSUPPORTED_LINKS=1 to restore the notices, which is useful while checking that
-# a link really is unsupported rather than misdetected.
-#
-# Note this is only about *speaking*. An unparseable X link is still detected and dropped
-# before the downloader runs - see classify_twitter_url - because that is what avoids a
-# 180-second stall, and silence would otherwise mean waiting three minutes quietly.
-REPLY_UNSUPPORTED_LINKS = os.getenv(
-    "REPLY_UNSUPPORTED_LINKS", "0").strip().lower() in {"1", "true", "yes", "on"}
+# Kept for compatibility with startup diagnostics; unsupported links are always silent.
+REPLY_UNSUPPORTED_LINKS = False
 
 # Where downloads are staged before sending. Set this to a drive with free
 # space; the default (system TEMP, usually C:) can fill up on large artworks.
@@ -8624,28 +8618,6 @@ async def run_with_progress(work, status, *, prefix: str, gid: str, token: str,
     return result
 
 
-async def handle_telegram_links(message, urls: list[str]) -> bool:
-    """Reply about Telegram links; return True if one was handled."""
-    for url in urls:
-        kind = classify_telegram_link(url)
-        if kind == "invite":
-            await send_status(
-                message,
-                "偵測到 Telegram 群組／頻道邀請連結。\n"
-                "我不會自動加入該群組，也不會驗證邀請連結是否有效。",
-            )
-            return True
-        if kind == "public_link":
-            await send_status(
-                message,
-                "偵測到 Telegram 公開連結。\n"
-                "它可能指向群組、頻道、使用者或機器人；"
-                "僅憑連結格式無法準確區分。",
-            )
-            return True
-    return False
-
-
 def bot_was_mentioned(update, context) -> bool:
     """
     Whether this message addresses the bot directly.
@@ -8845,31 +8817,18 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not text:
         return
 
-    # Look for a link FIRST, before the authorization check.
-    #
-    # Privacy mode is off on this bot, so Telegram delivers every group message -
-    # including ones with nothing to parse. With the authorization check first, any
-    # message from a non-authorized user was answered with "not allowed", even a
-    # plain remark like "i send no link". The bot appeared to be reading other
-    # people's conversations.
-    urls = extract_urls(text)
+    # Only supported works reach authorization, cooldown or dispatch.
+    urls = [
+        url for url in extract_urls(text)
+        if gallery_url(url) or (
+            detect_media_platform(url) and is_parseable_kind(classify_link(url)[0])
+        )
+    ]
     if not urls:
-        # Nothing to parse, so nothing is said. This is deliberately unconditional.
-        #
-        # It used to answer a link-less message when the bot appeared to be addressed -
-        # a reply to one of its own messages, or an @mention of its username. That was
-        # reported as the bot being triggered by someone else: replying to a message the
-        # bot had sent earlier made it answer with the help text, which read as the bot
-        # reacting to an unrelated remark. Any heuristic here is a guess about intent,
-        # and a guess that is wrong is worse than silence.
-        #
-        # Being addressed with no link is still served by /help, which is explicit and
-        # cannot misfire. Silence costs nothing: a user who meant to ask something can
-        # send a link or the command.
         return
 
     from eh_origin import should_ignore
-    if gallery_url(text) and should_ignore(message, globals()):
+    if any(gallery_url(url) for url in urls) and should_ignore(message, globals()):
         return
 
     # There is something to act on, so authorization is checked now - and only now.
@@ -8897,16 +8856,13 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             cooldown = apply_cooldown(user.id)
         return cooldown
 
-    telegram_urls = [url for url in urls if classify_telegram_link(url)]
     seen = set()
     for url in urls:
         key = normalize_cache_key(url)
-        if key in seen or url in telegram_urls:
+        if key in seen:
             continue
         seen.add(key)
         await handle_one_link(message, user, url, batch_cooldown)
-    if telegram_urls:
-        await handle_telegram_links(message, list(dict.fromkeys(telegram_urls)))
 
 
 async def handle_one_link(message, user, url, batch_cooldown):
@@ -8926,44 +8882,7 @@ async def handle_one_link(message, user, url, batch_cooldown):
         await handle_ehentai_gallery(message, eh_url, user)
         return
 
-    if not media_url:
-        # Only the supported sites are resolved. Any other link - another site, or a Pixiv
-        # user page - is dropped without being fetched, so the bot never becomes a
-        # general-purpose link fetcher.
-        #
-        # **Silent by default**, and no reply of any kind: in a public group a notice for
-        # every unparseable link is noise in a conversation the bot was not invited into.
-        # REPLY_UNSUPPORTED_LINKS=1 restores the notice.
-        if REPLY_UNSUPPORTED_LINKS:
-            await send_status(message, SUPPORTED_SITES_NOTICE)
-        return
-
-    # A supported-site link is classified **before anything is downloaded**, and a link
-    # that is not a single work is dropped here.
-    #
-    # **This is not about the message; it is about the stall and the wasted request.**
-    # Measured with gallery-dl, before this check existed:
-    #
-    #     x.com/pohitashi        killed after 180s
-    #     x.com/u/media          killed after 180s
-    #     pixiv.net/search?word  killed after 180s
-    #     pixiv.net/users/12345  0 files in 2.5s  (so a status message was left behind)
-    #
-    # With notices now off by default, an unclassified link would mean waiting three minutes
-    # in silence - so the classification stays even though the reply usually does not.
-    #
-    # Placed before the cache lookup and the cooldown because it costs nothing - a few string
-    # comparisons - and must not be delayed behind either.
-    kind, explanation = classify_link(media_url)
-    if not is_parseable_kind(kind):
-        platform_name = detect_media_platform(media_url)
-        logger.info("%s 連結不是單一作品（%s），已忽略：%s",
-                    platform_name or "不明", kind, media_url)
-        if REPLY_UNSUPPORTED_LINKS:
-            # Off by default. The explanation is kept for the operator who turns it on to
-            # check whether a link is genuinely unsupported or simply misdetected.
-            await send_status(message,
-                              f"{explanation}\n\n{SUPPORTED_SITES_NOTICE}")
+    if not media_url or not is_parseable_kind(classify_link(media_url)[0]):
         return
 
     platform = detect_media_platform(media_url)

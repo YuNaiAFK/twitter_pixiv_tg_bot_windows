@@ -34,11 +34,19 @@ class BatchDispatchTests(unittest.IsolatedAsyncioTestCase):
         charge = Mock(return_value=0)
         ns = dict(Update=object, ContextTypes=SimpleNamespace(DEFAULT_TYPE=object),
                   extract_urls=str.split, gallery_url=lambda text: None, user_is_allowed=lambda *a: True,
-                  classify_telegram_link=lambda url: False, normalize_cache_key=str.lower,
+                  detect_media_platform=lambda url: url.lower() in {'eh', 'pixiv', 'x'},
+                  classify_link=lambda url: ('work', ''), is_parseable_kind=lambda kind: True,
+                  normalize_cache_key=str.lower,
                   handle_one_link=one, handle_telegram_links=AsyncMock(), apply_cooldown=charge)
         exec(compile(ast.Module(body=[node], type_ignores=[]), "<batch>", "exec"), ns)
-        update = SimpleNamespace(effective_message=SimpleNamespace(text="eh pixiv EH x"),
+        update = SimpleNamespace(effective_message=SimpleNamespace(text="https://t.me/group eh pixiv EH x https://example.com"),
                                  effective_user=SimpleNamespace(id=1))
         await ns["handle_message"](update, None)
         self.assertEqual(processed, [("eh", 0), ("pixiv", 0), ("x", 0)])
+        charge.assert_called_once_with(1)
+        auth = Mock(side_effect=AssertionError("unsupported links must not check permissions"))
+        ns["user_is_allowed"] = auth
+        update.effective_message.text = "https://t.me/+invite https://t.me/channel/1 https://example.com"
+        await ns["handle_message"](update, None)
+        auth.assert_not_called()
         charge.assert_called_once_with(1)
