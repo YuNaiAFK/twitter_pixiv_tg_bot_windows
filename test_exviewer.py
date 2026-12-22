@@ -153,7 +153,7 @@ class ExviewerTests(unittest.IsolatedAsyncioTestCase):
         ns["stop_running_download"] = lambda key: stopped.append(key) or True
         query.data = "eh|stop|123|abc|u2"
         await ns["handle_gallery_callback"](NS(callback_query=query,effective_message=message,effective_user=NS(id=9)),NS())
-        self.assertEqual(stopped, [(1, 2)])
+        self.assertEqual(stopped, [(1, 2, "123", "abc")])
         ns["parse_gallery_callback"] = lambda data: ("cancel", "", "")
         query.answer.reset_mock()
         query.data = "eh|cancel|u1"

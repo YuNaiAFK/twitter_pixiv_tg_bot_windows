@@ -6568,6 +6568,7 @@ async def request_r2_retry_decision(status, user_id: int, failed_count: int,
         "chat_id": status.chat_id,
         "user_id": (_eh_owner.get() or user_id) if task_name == "e-hentai 解析" else user_id,
         "allow_admin": task_name == "e-hentai 解析",
+        "task_name": task_name,
         "future": future,
     }
     prompt = (
@@ -6587,7 +6588,7 @@ async def request_r2_retry_decision(status, user_id: int, failed_count: int,
             raise R2UploadStopped("無法顯示 R2 重試選項，已停止解析") from exc
 
         try:
-            return await asyncio.wait_for(
+            choice = await asyncio.wait_for(
                 future, timeout=R2_DECISION_TIMEOUT_SECONDS)
         except asyncio.TimeoutError:
             await status.edit_text(
@@ -6595,6 +6596,12 @@ async def request_r2_retry_decision(status, user_id: int, failed_count: int,
                 link_preview_options=source_link_options(),
             )
             return "stop"
+        # Finish clearing this prompt before the next stage installs its buttons.
+        try:
+            await status.edit_reply_markup(reply_markup=None)
+        except TelegramError:
+            pass
+        return choice
     finally:
         _pending_r2_decisions.pop(request_id, None)
 
@@ -6633,10 +6640,6 @@ async def handle_r2_retry_decision(update: Update) -> None:
         return
     future.set_result(parts[3])
     await query.answer("已記錄你的選擇。")
-    try:
-        await message.edit_reply_markup(reply_markup=None)
-    except TelegramError:
-        pass
 
 
 async def host_on_r2(embed: list, gallery, mode: str, status, *, user_id: int | None = None,
@@ -7022,7 +7025,6 @@ async def remove_gallery_ads(embed, gallery, status, *, stop_event=None, cache_d
     stop_event = stop_event or threading.Event()
     chat_id = status.chat_id
     register_running_stop(chat_id, stop_event)
-    await status.edit_text(f"正在檢查末段 {len(ad_candidate_pages(len(embed)))} 張圖片的外部廣告（跳過前 3 張）……", reply_markup=stop_keyboard(gallery.gid, gallery.token))
     loop = asyncio.get_running_loop()
     last = [0.0]
     def progress(done, total):
@@ -7036,6 +7038,7 @@ async def remove_gallery_ads(embed, gallery, status, *, stop_event=None, cache_d
         except Exception:
             pass
     try:
+        await status.edit_text(f"正在檢查末段 {len(ad_candidate_pages(len(embed)))} 張圖片的外部廣告（跳過前 3 張）……", reply_markup=stop_keyboard(gallery.gid, gallery.token))
         report = await asyncio.to_thread(scan_images, embed, gallery,
             cookies_path=resolve_ehentai_cookies(), stop_event=stop_event, progress=progress,
             cache_dir=cache_dir, download_cache=download_cache, fetcher=fetcher)

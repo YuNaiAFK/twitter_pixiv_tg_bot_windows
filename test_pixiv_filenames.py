@@ -8,6 +8,7 @@ import logging
 import os
 import shutil
 import tempfile
+import time
 import unittest
 import zipfile
 from pathlib import Path
@@ -34,6 +35,7 @@ class PixivFilenameTests(unittest.TestCase):
                     "send_single_media", "send_media_album", "send_original_files", "is_size_refusal",
                     "_strip_captions", "detect_media_platform", "get_host"}
         self.ns = {
+            "time": time,
             "Path": Path, "shutil": shutil, "logger": logging.getLogger("pixiv-test"),
             "PIXIV_DOWNLOAD_FILENAME": PIXIV_DOWNLOAD_FILENAME,
             "PIXIV_FILENAME_VERSION": PIXIV_FILENAME_VERSION,

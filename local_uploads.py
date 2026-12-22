@@ -334,7 +334,9 @@ def register(application, runtime):
         if action == "cancel":
             await query.answer()
             await query.edit_message_reply_markup(reply_markup=None)
-            return await cancel(update, context)
+            if batches.get(key) is batch:
+                await cancel(update, context)
+            return
         if action != "publish":
             await query.answer("這個選項已停用。", show_alert=True)
             return
@@ -356,7 +358,8 @@ def register(application, runtime):
         batch.stop.set()
         if batch.busy:
             for entry in runtime["_pending_r2_decisions"].values():
-                if entry["chat_id"] == key[0] and entry["user_id"] == key[1] and not entry["future"].done():
+                if (entry.get("task_name") == "本機檔案製作" and entry["chat_id"] == key[0]
+                        and entry["user_id"] == key[1] and not entry["future"].done()):
                     entry["future"].set_result("stop")
         else:
             cleanup_batch(batches.pop(key))
@@ -473,8 +476,8 @@ def register(application, runtime):
                     raise ValueError("已停止製作，沒有建立 Telegraph 頁面")
                 if not all(urls):
                     raise ValueError("圖片上傳尚未完成，沒有建立不完整頁面")
-                await status.edit_text("圖片已完成上傳，正在建立 Telegraph……")
                 batch.creating_page = True
+                await status.edit_text("圖片已完成上傳，正在建立 Telegraph……")
                 page = await asyncio.to_thread(create_page, batch.title, urls)
                 batch.page_url = page.url
                 await send_result(message, batch)
@@ -485,10 +488,11 @@ def register(application, runtime):
                 if status is not None:
                     failure_text = ("已取消本機檔案製作。" if batch.stop.is_set() else
                         f"製作未完成：{runtime['redact_secrets'](str(exc))}\n可輸入 /publish 重試，或 /cancel_upload 取消。")
-                    await status.edit_text(failure_text, reply_markup=None)
                 if batch.stop.is_set():
                     batches.pop(key, None)
                     cleanup_batch(batch)
+                if status is not None:
+                    await set_panel(batch, message, failure_text)
             finally:
                 if acquired:
                     runtime["gallery_semaphore"].release()

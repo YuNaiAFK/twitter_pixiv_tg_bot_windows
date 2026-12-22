@@ -63,27 +63,48 @@ class AdRulesTests(unittest.TestCase):
         self.assertEqual(removed,list(range(27,34)))
     def test_publish_and_regenerate_filter_before_r2(self):
         tree=ast.parse(Path(__file__).with_name("bot.py").read_text(encoding="utf-8-sig"))
+        functions={n.name:n for n in tree.body if isinstance(n,ast.AsyncFunctionDef)}
         for name in ("run_gallery_images","run_regenerate"):
-            node=next(n for n in tree.body if isinstance(n,ast.AsyncFunctionDef) and n.name==name)
-            calls=[n for n in ast.walk(node) if isinstance(n,ast.Call) and isinstance(n.func,ast.Name)]
-            self.assertLess(next(n.lineno for n in calls if n.func.id=="remove_gallery_ads"),next(n.lineno for n in calls if n.func.id=="host_on_r2"))
+            calls=[n.func.id for n in ast.walk(functions[name]) if isinstance(n,ast.Call) and isinstance(n.func,ast.Name)]
+            self.assertIn("host_official_1280", calls)
+            self.assertNotIn("host_on_r2", calls)
+        calls={n.func.id:n.lineno for n in ast.walk(functions["host_official_1280"]) if isinstance(n,ast.Call) and isinstance(n.func,ast.Name)}
+        self.assertLess(calls["remove_gallery_ads"],calls["host_on_r2"])
 
 
 class FilterPipelineTests(unittest.IsolatedAsyncioTestCase):
-    async def test_failed_filter_cannot_reach_r2_or_create_page(self):
-        import asyncio,threading,logging
+    async def test_archive_filter_before_upload(self):
+        import bot
         from unittest.mock import AsyncMock
-        tree=ast.parse(Path(__file__).with_name("bot.py").read_text(encoding="utf-8-sig"))
-        node=next(n for n in tree.body if isinstance(n,ast.AsyncFunctionDef) and n.name=="run_gallery_images")
-        host=AsyncMock();create=Mock()
-        ns=dict(Path=Path,asyncio=asyncio,threading=threading,cached_telegraph_entry=lambda *args:None,
-                gallery_page_urls=AsyncMock(return_value=(["image"],[])),source_link_options=lambda:None,
-                public_embed_urls=AsyncMock(return_value=["image"]),remove_gallery_ads=AsyncMock(side_effect=AdFilterError("unconfirmed")),
-                host_on_r2=host,ehentai=NS(create_telegraph_page=create),logger=logging.getLogger("ad-filter-test"))
-        exec(compile(ast.Module(body=[node],type_ignores=[]),"<ad-filter-pipeline>","exec"),ns)
-        with self.assertRaises(AdFilterError):
-            await ns["run_gallery_images"](NS(),NS(edit_text=AsyncMock()),NS(tags={"other":["extraneous ads"]},page_url="url"),"view",Path("."),"",NS())
-        host.assert_not_awaited();create.assert_not_called()
+        gallery=NS(gid="123", token="abc")
+        status=NS(chat_id=42,edit_text=AsyncMock())
+        for error in (True,False):
+            scan=AsyncMock(return_value=["clean"],side_effect=AdFilterError("unconfirmed") if error else None)
+            host=AsyncMock(return_value=["https://img.example/clean"])
+            with (patch.object(bot,"archive_cache_path",return_value=Path("cached.zip")),
+                  patch("eh_official_images.unpack",return_value={"clean":(), "ad":()}),
+                  patch.object(bot,"remove_gallery_ads",scan),patch.object(bot,"host_on_r2",host),
+                  patch.object(bot,"resolve_official_archive") as download):
+                job=bot.host_official_1280(gallery,"view",status,Path("."),1)
+                if error:
+                    with self.assertRaises(AdFilterError):
+                        await job
+                    host.assert_not_awaited()
+                else:
+                    await job
+                    self.assertEqual(host.await_args.args[0],["clean"])
+                    self.assertTrue(host.await_args.kwargs["archive_only"])
+                download.assert_not_called()
+                scan.assert_awaited_once()
+
+    async def test_progress_edit_error_releases_stop(self):
+        import bot
+        from unittest.mock import AsyncMock
+        status=NS(chat_id=42,edit_text=AsyncMock(side_effect=RuntimeError("gone")))
+        with patch.object(bot,"_running_downloads",{}):
+            with self.assertRaisesRegex(RuntimeError,"gone"):
+                await bot.remove_gallery_ads(["a"],NS(gid="123",token="abc",tags={"other":["extraneous ads"]}),status)
+            self.assertFalse(bot._running_downloads)
 
 
 class TailWindowTests(unittest.TestCase):
@@ -121,39 +142,6 @@ class ExpiredImageTests(unittest.TestCase):
                 with self.assertRaises(AdImageFetchError):
                     scan_images(["1","2","3","4"],NS(tags={"other":["extraneous ads"]}),
                                 fetcher=Mock(side_effect=httpx.HTTPStatusError("expired",request=response.request,response=response)))
-
-
-class RefreshPipelineTests(unittest.IsolatedAsyncioTestCase):
-    async def test_refresh_once_before_any_r2_upload(self):
-        import asyncio,threading,logging
-        from unittest.mock import AsyncMock
-        from eh_ad_filter import AdImageFetchError
-        import ehentai
-        tree=ast.parse(Path(__file__).with_name("bot.py").read_text(encoding="utf-8-sig"))
-        node=next(n for n in tree.body if isinstance(n,ast.AsyncFunctionDef) and n.name=="run_gallery_images")
-        for second in (["clean"],AdImageFetchError("still expired")):
-            scan=AsyncMock(side_effect=[AdImageFetchError("403"),second])
-            sweep=AsyncMock(return_value=(["image"],[]));host=AsyncMock(return_value=["hosted"])
-            create=Mock(return_value=NS(url="https://telegra.ph/page"))
-            ns=dict(Path=Path,asyncio=asyncio,threading=threading,cached_telegraph_entry=lambda *a:None,
-                    gallery_page_urls=sweep,source_link_options=lambda:None,public_embed_urls=AsyncMock(return_value=["image"]),
-                    remove_gallery_ads=scan,host_on_r2=host,ehentai=NS(create_telegraph_page=create,TelegraphError=ehentai.TelegraphError),
-                    TELEGRAPH_AUTHOR="test",remember_telegraph_page=Mock(),build_gallery_info=lambda *a,**k:"summary",
-                    escape_html=lambda s:s,remember_regenerate=Mock(),regenerate_keyboard=lambda *a:None,
-                    edit_message_to_cover=AsyncMock(return_value=True),logger=logging.getLogger("refresh-test"),EH_CHANNEL_PUBLISHER=None)
-            exec(compile(ast.Module(body=[node],type_ignores=[]),"<refresh-pipeline>","exec"),ns)
-            with patch("channel_publish.offer_eh_publish",new_callable=AsyncMock):
-                call=ns["run_gallery_images"](NS(chat_id=1),NS(edit_text=AsyncMock()),NS(page_url="url",gid="1",token="a"),"view",Path("."),"",NS(id=1))
-                if isinstance(second,Exception):
-                    with self.assertRaises(AdImageFetchError):await call
-                    host.assert_not_awaited();create.assert_not_called()
-                else:
-                    await call
-                    host.assert_awaited_once()
-                    self.assertEqual(host.await_args.args[0],["clean"])
-            self.assertEqual(sweep.await_count,2)
-            self.assertTrue(sweep.await_args.kwargs["force"])
-            self.assertEqual(scan.await_count,2)
 
 
 class NewAdSampleTests(unittest.TestCase):
