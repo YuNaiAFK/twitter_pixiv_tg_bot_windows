@@ -1,5 +1,11 @@
 """網易雲公開作品資訊；只查詢中繼資料，不取用音訊。"""
 import asyncio
+import secrets
+import sqlite3
+import time
+from collections import OrderedDict
+from contextlib import closing
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 import html
 import re
 from urllib.parse import urlsplit, parse_qs, urljoin
@@ -8,7 +14,7 @@ import httpx
 from telegram.error import BadRequest
 
 BASE = "https://music.163.com"
-LABEL = {"song": "單曲", "album": "專輯", "playlist": "歌單"}
+LABEL = {"song": "單曲", "album": "專輯", "playlist": "歌單", "program": "電台節目"}
 
 
 def parse(url):
@@ -22,7 +28,7 @@ def parse(url):
             return None
         if u.fragment.startswith("/"):
             u = urlsplit(u.fragment)
-        match = re.fullmatch(r"/(?:m/)?(song|album|playlist)(?:/([0-9]+))?/?", u.path)
+        match = re.fullmatch(r"/(?:m/)?(song|album|playlist|program)(?:/([0-9]+))?/?", u.path)
         if match:
             number = match[2] or parse_qs(u.query).get("id", [""])[0]
             if re.fullmatch(r"[1-9][0-9]{0,18}", number):
@@ -45,7 +51,7 @@ async def resolve(client, ref):
 
 async def card(client, ref):
     kind, number = ref
-    path = {"song": f"song/detail/?id={number}&ids=[{number}]",
+    path = {"program": f"dj/program/detail?id={number}", "song": f"song/detail/?id={number}&ids=[{number}]",
             "playlist": f"playlist/detail?id={number}&limit=1",
             "album": f"album/{number}"}[kind]
     response = await client.get(BASE + "/api/" + path)
@@ -57,7 +63,9 @@ async def card(client, ref):
     title = html.escape(item["name"][:150])
     url = f"{BASE}/{kind}?id={number}"
     lines = [f'<b>{title}</b>', f'網易雲音樂 · {LABEL[kind]}']
-    if kind == "playlist":
+    if kind == "program":
+        lines.append("主持人：" + html.escape(item["dj"]["nickname"][:100]))
+    elif kind == "playlist":
         lines.append("建立者：" + html.escape(item["creator"]["nickname"][:100]))
     else:
         artists = item.get("artists") or [item["artist"]]
@@ -78,7 +86,10 @@ async def card(client, ref):
     return "\n".join(lines), cover
 
 
-async def send(message, ref, seen):
+LOOKUP_ERRORS = (TimeoutError, httpx.HTTPError, ValueError, KeyError, IndexError, TypeError, AttributeError)
+
+
+async def send(message, ref, seen, *, owner=None, db=None):
     try:
         async with asyncio.timeout(18), httpx.AsyncClient(
                 timeout=7, headers={"Referer": BASE + "/", "User-Agent": "Mozilla/5.0"}) as client:
@@ -86,8 +97,15 @@ async def send(message, ref, seen):
             if not target or target in seen:
                 return
             seen.add(target)
+            if db is not None and owner and target[0] == "song" and message.chat.type == "private":
+                audio = library(db, owner, target[1])
+                if audio:
+                    try:
+                        return await message.reply_audio(audio=audio, caption=f"{BASE}/song?id={target[1]}")
+                    except BadRequest:
+                        pass
             text, cover = await card(client, target)
-    except (TimeoutError, httpx.HTTPError, ValueError, KeyError, IndexError, TypeError, AttributeError):
+    except LOOKUP_ERRORS:
         await message.reply_text("暫時無法取得網易雲音樂作品資訊，請稍後再試。")
         return
     if cover:
@@ -97,3 +115,128 @@ async def send(message, ref, seen):
         except BadRequest:
             pass
     await message.reply_text(text, parse_mode="HTML", disable_web_page_preview=True)
+
+
+def library(path, user_id, song_id=None, *, save=None, remove=False):
+    """Only Telegram file IDs explicitly bound by the owner in a private chat."""
+    if not path.exists() and not save:
+        return 0 if song_id is None else None
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("CREATE TABLE IF NOT EXISTS songs (owner INTEGER, song TEXT, file TEXT, PRIMARY KEY(owner,song))")
+        if song_id is None:
+            return db.execute("SELECT COUNT(*) FROM songs WHERE owner=?", (user_id,)).fetchone()[0]
+        key = (user_id, song_id)
+        if save:
+            db.execute("INSERT OR REPLACE INTO songs VALUES (?,?,?)", (*key, save))
+        elif remove:
+            return db.execute("DELETE FROM songs WHERE owner=? AND song=?", key).rowcount
+        row = db.execute("SELECT file FROM songs WHERE owner=? AND song=?", key).fetchone()
+        return row[0] if row else None
+
+
+async def search(words, page):
+    async with httpx.AsyncClient(timeout=8, headers={"Referer": BASE + "/"}) as client:
+        response = await client.get(BASE + "/api/search/get/web",
+                                    params={"s": words, "type": 1, "limit": 5, "offset": page * 5})
+        response.raise_for_status()
+        result = response.json()["result"]
+        rows = [(str(s["id"]), s["name"][:65], "、".join(a["name"] for a in s["artists"])[:65])
+                for s in result.get("songs", [])[:5]]
+        return rows, min(5, (int(result.get("songCount", len(rows))) + 4) // 5)
+
+
+def render(words, rows, page, pages, key):
+    lines = [f"網易雲音樂 · {words}（{page+1}/{pages}）"]
+    numbers = []
+    for i, (sid, title, artists) in enumerate(rows, 1):
+        lines.append(f"{i}. {title} — {artists}")
+        numbers.append(InlineKeyboardButton(str(i), callback_data=f"nm:{key}:s{sid}"))
+    nav = [InlineKeyboardButton(label, callback_data=f"nm:{key}:p{n}")
+           for n, label in ((page-1, "上一頁"), (page+1, "下一頁")) if 0 <= n < pages]
+    return "\n".join(lines), InlineKeyboardMarkup([numbers] + ([nav] if nav else []))
+
+
+def register(app, runtime):
+    from telegram.ext import CommandHandler, CallbackQueryHandler
+    db = runtime["CACHE_FILE"].with_name("netease-private.sqlite3")
+    sessions = OrderedDict()
+
+    def allowed(msg, uid):
+        return runtime["user_is_allowed"](uid, msg.chat_id, msg.chat.type)
+
+    async def deliver(msg, uid, ref):
+        await send(msg, ref, set(), owner=uid, db=db)
+
+    async def command(update, context):
+        msg, uid = update.effective_message, update.effective_user.id
+        if not allowed(msg, uid):
+            return
+        cmd = msg.text.split()[0].split("@")[0].lower()
+        words = " ".join(context.args).strip()[:100]
+        ref = parse(words)
+        if re.fullmatch(r"[1-9][0-9]{0,18}", words):
+            ref = ("program" if cmd == "/program" else "song", words)
+        if cmd in ("/bindmusic", "/rmcache", "/musicstatus"):
+            if msg.chat.type != "private":
+                return
+            if cmd == "/musicstatus":
+                return await msg.reply_text(f"私人曲庫：{library(db, uid)} 首")
+            if not ref or ref[0] != "song":
+                return await msg.reply_text(f"請輸入 {cmd} 單曲ID")
+            if cmd == "/rmcache":
+                removed = library(db, uid, ref[1], remove=True)
+                return await msg.reply_text("已解除綁定。" if removed else "私人曲庫沒有這首歌。")
+            source = msg.reply_to_message
+            if not source or not source.audio or not source.from_user or source.from_user.id != uid:
+                return await msg.reply_text("請回覆自己上傳的音訊，輸入 /bindmusic 單曲ID。")
+            library(db, uid, ref[1], save=source.audio.file_id)
+            return await msg.reply_text(f"已綁定單曲 {ref[1]}，僅供你在私聊取用。")
+        if cmd == "/program" and (not ref or ref[0] != "program"):
+            return await msg.reply_text("用法：/program 節目ID")
+        if ref and cmd != "/search":
+            return await deliver(msg, uid, ref)
+        if not words:
+            return await msg.reply_text("用法：/music 單曲ID、/netease 關鍵字、/search 關鍵字")
+        try:
+            rows, pages = await search(words, 0)
+        except LOOKUP_ERRORS:
+            return await msg.reply_text("網易雲搜尋暫時無法使用。")
+        if not rows:
+            return await msg.reply_text("查無歌曲，請換個關鍵字。")
+        if cmd != "/search":
+            return await deliver(msg, uid, ("song", rows[0][0]))
+        key = secrets.token_hex(6)
+        text, keyboard = render(words, rows, 0, pages, key)
+        sessions[key] = (time.monotonic()+600, uid, msg.chat_id, words)
+        while len(sessions) > 1024:
+            sessions.popitem(last=False)
+        await msg.reply_text(text, reply_markup=keyboard)
+
+    async def choose(update, context):
+        q, uid, msg = update.callback_query, update.effective_user.id, update.effective_message
+        _, key, action = q.data.split(":")
+        entry = sessions.get(key)
+        if not entry or time.monotonic() >= entry[0]:
+            sessions.pop(key, None)
+            return await q.answer("搜尋已過期，請重新搜尋。", show_alert=True)
+        if not msg or entry[1:3] != (uid, msg.chat_id) or not allowed(msg, uid):
+            return await q.answer("只有搜尋者可以操作。", show_alert=True)
+        await q.answer()
+        if action.startswith("s"):
+            return await deliver(msg, uid, ("song", action[1:]))
+        page = int(action[1:])
+        try:
+            rows, pages = await search(entry[3], page)
+            if rows:
+                text, keyboard = render(entry[3], rows, page, pages, key)
+                await msg.edit_text(text, reply_markup=keyboard)
+            else:
+                await msg.reply_text("沒有更多結果。")
+        except LOOKUP_ERRORS:
+            await msg.reply_text("暫時無法翻頁，請稍後再試。")
+        except BadRequest as exc:
+            if "message is not modified" not in str(exc).lower():
+                raise
+
+    app.add_handler(CommandHandler(["music", "netease", "search", "program", "bindmusic", "rmcache", "musicstatus"], command))
+    app.add_handler(CallbackQueryHandler(choose, pattern=r"^nm:[0-9a-f]{12}:(?:s[0-9]{1,19}|p[0-4])$"))

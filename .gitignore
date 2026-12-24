@@ -43,3 +43,4 @@ local_upload_profiles.tmp
 
 eh_channel_targets.json
 eh_channel_targets.tmp
+netease-private.sqlite3*

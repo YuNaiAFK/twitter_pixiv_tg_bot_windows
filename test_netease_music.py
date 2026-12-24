@@ -30,3 +30,46 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
             await bot.handle_message(NS(effective_message=msg,effective_user=NS(id=3)),None)
             self.assertEqual([call.args[1] for call in card.await_args_list],[("song","1"),("song","2")])
             self.assertEqual(msg.reply_text.await_count,2)
+
+    async def test_commands_and_private_audio(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as root:
+            app = Mock()
+            music.register(app, dict(CACHE_FILE=Path(root)/"cache", user_is_allowed=lambda *a:True))
+            command, choose = [call.args[0].callback for call in app.add_handler.call_args_list]
+            msg = NS(chat_id=12, chat=NS(type="private"), text="/bindmusic 1", reply_text=AsyncMock(),
+                     reply_audio=AsyncMock(), edit_text=AsyncMock(),
+                     reply_to_message=NS(audio=NS(file_id="mine"),from_user=NS(id=1)))
+            user = NS(id=1)
+            update = NS(effective_message=msg,effective_user=user)
+            await command(update,NS(args=["1"]))
+            db=Path(root)/"netease-private.sqlite3"
+            self.assertIsNone(music.library(db,2,"1"))
+            msg.text="/search test"
+            with patch.object(music,"search",AsyncMock(return_value=([("1","Title","Artist")],5))):
+                await command(update, NS(args=["test"]))
+                keyboard=msg.reply_text.await_args.kwargs["reply_markup"].inline_keyboard
+                q=NS(data=keyboard[1][0].callback_data,answer=AsyncMock())
+                update.callback_query=q
+                user.id=2
+                await choose(update,None)
+                msg.edit_text.assert_not_awaited()
+                user.id=1
+                await choose(update,None)
+                msg.edit_text.assert_awaited_once()
+                q.data=keyboard[0][0].callback_data
+                await choose(update,None)
+                self.assertEqual(msg.reply_audio.await_args.kwargs["audio"],"mine")
+                with patch.object(music,"time",NS(monotonic=lambda:float("inf"))):
+                    await choose(update,None)
+                msg.reply_audio.assert_awaited_once()
+            msg.chat.type="group"
+            with patch.object(music,"card",AsyncMock(return_value=("info",None))):
+                await music.send(msg,("song","1"),set(),owner=1,db=db)
+            msg.reply_audio.assert_awaited_once()
+            msg.chat.type="private"
+            msg.text="/rmcache 1"
+            await command(update,NS(args=["1"]))
+            self.assertEqual(music.library(db,1),0)

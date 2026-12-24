@@ -3481,6 +3481,7 @@ def commands_hint(user_id: int | None = None) -> str:
     ) if user_id is not None and user_is_admin(user_id) else ""
     return (
         "直接把連結傳給我就行：\n"
+        "• 網易雲：/music 歌曲ID、/netease 關鍵字、/search 搜尋、/program 節目ID。私聊回覆自傳音訊用 /bindmusic 歌曲ID，/musicstatus 查看數量，/rmcache 歌曲ID 解除綁定。\n"
         "• X/Twitter 連結：圖片傳回聊天\n"
         f"• Pixiv 連結：傳送原圖檔案（單個作品最多 {MAX_FILES} 張）\n"
         "• e-hentai 連結：整理成 Telegraph 頁面，附標籤分類\n"
@@ -4042,6 +4043,13 @@ async def restart_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if context.args and re.fullmatch(r"[1-9][0-9]{0,18}", context.args[0]):
+        import netease_music
+        msg, uid = update.effective_message, update.effective_user.id
+        if user_is_allowed(uid, msg.chat_id, msg.chat.type):
+            await netease_music.send(msg, ("song", context.args[0]), set(), owner=uid,
+                                     db=CACHE_FILE.with_name("netease-private.sqlite3"))
+        return
     await update.effective_message.reply_text(
         "你好！我是連結解析機器人，支援 X、Pixiv、EH 與網易雲音樂。\n\n" + commands_hint(getattr(update.effective_user, "id", None)),
         link_preview_options=source_link_options(),
@@ -8869,7 +8877,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 if wait > 0:
                     await send_status(message, f"操作太快了，請約 {int(wait) + 1} 秒後再試。")
                 else:
-                    await netease_music.send(message, music, seen)
+                    await netease_music.send(message, music, seen, owner=user.id,
+                                         db=CACHE_FILE.with_name("netease-private.sqlite3"))
             continue
         key = normalize_cache_key(url)
         if key in seen:
@@ -9131,11 +9140,17 @@ async def post_init(application: Application):
     await application.bot.set_my_commands([
         BotCommand("start", "開始使用"),
         BotCommand("help", "使用說明"),
+        BotCommand("music", "網易雲點歌：ID 或關鍵字"),
+        BotCommand("search", "搜尋網易雲歌曲並選歌"),
+        BotCommand("program", "查詢網易雲電台節目"),
         BotCommand("id", "顯示你的 ID"),
     ])
     await application.bot.set_my_commands([
         BotCommand("start", "開始使用"),
         BotCommand("help", "使用說明"),
+        BotCommand("music", "網易雲點歌：ID 或關鍵字"),
+        BotCommand("search", "搜尋網易雲歌曲並選歌"),
+        BotCommand("program", "查詢網易雲電台節目"),
         BotCommand("id", "顯示你的 ID"),
     ], scope=BotCommandScopeAllPrivateChats())
 
@@ -9145,6 +9160,9 @@ async def post_init(application: Application):
     admin_commands = [
         BotCommand("start", "開始使用"),
         BotCommand("help", "使用說明"),
+        BotCommand("music", "網易雲點歌：ID 或關鍵字"),
+        BotCommand("search", "搜尋網易雲歌曲並選歌"),
+        BotCommand("program", "查詢網易雲電台節目"),
         BotCommand("id", "顯示你的 ID"),
         BotCommand("publish", "將上傳的圖片或壓縮檔製作成 Telegraph"),
         BotCommand("cancel_upload", "取消待製作的本機檔案"),
@@ -9672,6 +9690,8 @@ def main():
     )
 
     # --- Visitor commands ---
+    import netease_music
+    netease_music.register(application, globals())
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CommandHandler("help", help_command))
     # /id is public: a visitor needs their own ID for an admin to whitelist them.
