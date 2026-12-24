@@ -46,7 +46,7 @@ class BatchDispatchTests(unittest.IsolatedAsyncioTestCase):
         charge.assert_called_once_with(1)
         auth = Mock(side_effect=AssertionError("unsupported links must not check permissions"))
         ns["user_is_allowed"] = auth
-        update.effective_message.text = "https://t.me/+invite https://t.me/channel/1 https://example.com"
+        update.effective_message.text = "https://t.me/+invite https://t.me/channel/1 https://example.com https://music.163.com/song?id=347230 https://163cn.tv/abc"
         await ns["handle_message"](update, None)
         auth.assert_not_called()
         charge.assert_called_once_with(1)
