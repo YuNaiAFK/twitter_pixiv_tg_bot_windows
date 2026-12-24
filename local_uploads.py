@@ -260,7 +260,8 @@ def register(application, runtime):
         if update.effective_chat.type != "private" and source is None:
             return
         # 保留原本「圖片說明中附作品連結」的解析行為。
-        if source is None and any(runtime["detect_media_platform"](url) or runtime["ehentai"].is_gallery_url(url)
+        import netease_music
+        if source is None and any(netease_music.parse(url) or runtime["detect_media_platform"](url) or runtime["ehentai"].is_gallery_url(url)
                for url in runtime["extract_urls"](message.caption or "")):
             return await runtime["handle_message"](update, context)
         key = owner(update)

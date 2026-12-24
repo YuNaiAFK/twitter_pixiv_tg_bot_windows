@@ -4043,7 +4043,7 @@ async def restart_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.effective_message.reply_text(
-        "你好！我是 X/Twitter + Pixiv 解析機器人。\n\n" + commands_hint(getattr(update.effective_user, "id", None)),
+        "你好！我是連結解析機器人，支援 X、Pixiv、EH 與網易雲音樂。\n\n" + commands_hint(getattr(update.effective_user, "id", None)),
         link_preview_options=source_link_options(),
     )
 
@@ -4280,7 +4280,7 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     lines += [
         "",
         "Bot 設定：",
-        "• 支援站點：X/Twitter、Pixiv、e-hentai",
+        "• 支援站點：X/Twitter、Pixiv、e-hentai、網易雲音樂",
         "• e-hentai 畫廊：轉為 Telegraph 頁面",
         f"• 成人畫廊建立 Telegraph：{'是' if TELEGRAPH_ALLOW_ADULT else '否'}",
         f"• 其他連結回覆提示：{'是' if REPLY_UNSUPPORTED_LINKS else '否'}",
@@ -8821,9 +8821,10 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     # Only supported works reach authorization, cooldown or dispatch.
+    import netease_music
     urls = [
         url for url in extract_urls(text)
-        if gallery_url(url) or (
+        if netease_music.parse(url) or gallery_url(url) or (
             detect_media_platform(url) and is_parseable_kind(classify_link(url)[0])
         )
     ]
@@ -8861,6 +8862,15 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     seen = set()
     for url in urls:
+        music = netease_music.parse(url)
+        if music:
+            if music not in seen:
+                wait = batch_cooldown()
+                if wait > 0:
+                    await send_status(message, f"操作太快了，請約 {int(wait) + 1} 秒後再試。")
+                else:
+                    await netease_music.send(message, music, seen)
+            continue
         key = normalize_cache_key(url)
         if key in seen:
             continue
@@ -9174,7 +9184,7 @@ async def post_init(application: Application):
 
 def log_startup_configuration():
     """Print the settings that silently change behaviour, once, at startup."""
-    logger.info("支援站點：X/Twitter、Pixiv、e-hentai")
+    logger.info("支援站點：X/Twitter、Pixiv、e-hentai、網易雲音樂")
     logger.info("e-hentai 成人畫廊建立 Telegraph：%s", TELEGRAPH_ALLOW_ADULT)
     logger.info("其他連結回覆提示：%s", REPLY_UNSUPPORTED_LINKS)
     logger.info("附上原始連結：%s", ATTACH_SOURCE_LINK)
@@ -9261,7 +9271,7 @@ def run_self_check():
     enable_utf8_console()
     print("=== 設定自檢 ===")
     print(f"BOT_TOKEN：{'已設定' if BOT_TOKEN else '缺少'}")
-    print("支援站點：X/Twitter、Pixiv、e-hentai")
+    print("支援站點：X/Twitter、Pixiv、e-hentai、網易雲音樂")
     print(f"其他連結回覆提示：{'是' if REPLY_UNSUPPORTED_LINKS else '否'}")
     print("登入憑證：")
     for line in credential_lines(plain=True):
