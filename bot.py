@@ -3481,6 +3481,7 @@ def commands_hint(user_id: int | None = None) -> str:
     ) if user_id is not None and user_is_admin(user_id) else ""
     return (
         "直接把連結傳給我就行：\n"
+        "• 網易雲：/music 歌曲ID、/netease 關鍵字、/search 搜尋、/program 節目ID。自動比對本機曲庫，/musicstatus 查看數量，/rmcache 歌曲ID 解除綁定。\n"
         "• X/Twitter 連結：圖片傳回聊天\n"
         f"• Pixiv 連結：傳送原圖檔案（單個作品最多 {MAX_FILES} 張）\n"
         "• e-hentai 連結：整理成 Telegraph 頁面，附標籤分類\n"
@@ -4042,8 +4043,15 @@ async def restart_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if context.args and re.fullmatch(r"[1-9][0-9]{0,18}", context.args[0]):
+        import netease_music
+        msg, uid = update.effective_message, update.effective_user.id
+        if user_is_allowed(uid, msg.chat_id, msg.chat.type):
+            await netease_music.send(msg, ("song", context.args[0]), set(), owner=uid,
+                                     db=CACHE_FILE.with_name("netease-private.sqlite3"), limit=upload_limit_bytes())
+        return
     await update.effective_message.reply_text(
-        "你好！我是 X/Twitter + Pixiv 解析機器人。\n\n" + commands_hint(getattr(update.effective_user, "id", None)),
+        "你好！我是連結解析機器人，支援 X、Pixiv、EH 與網易雲音樂。\n\n" + commands_hint(getattr(update.effective_user, "id", None)),
         link_preview_options=source_link_options(),
     )
 
@@ -4280,7 +4288,7 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     lines += [
         "",
         "Bot 設定：",
-        "• 支援站點：X/Twitter、Pixiv、e-hentai",
+        "• 支援站點：X/Twitter、Pixiv、e-hentai、網易雲音樂",
         "• e-hentai 畫廊：轉為 Telegraph 頁面",
         f"• 成人畫廊建立 Telegraph：{'是' if TELEGRAPH_ALLOW_ADULT else '否'}",
         f"• 其他連結回覆提示：{'是' if REPLY_UNSUPPORTED_LINKS else '否'}",
@@ -8821,9 +8829,10 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     # Only supported works reach authorization, cooldown or dispatch.
+    import netease_music
     urls = [
         url for url in extract_urls(text)
-        if gallery_url(url) or (
+        if netease_music.parse(url) or gallery_url(url) or (
             detect_media_platform(url) and is_parseable_kind(classify_link(url)[0])
         )
     ]
@@ -8861,6 +8870,16 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     seen = set()
     for url in urls:
+        music = netease_music.parse(url)
+        if music:
+            if music not in seen:
+                wait = batch_cooldown()
+                if wait > 0:
+                    await send_status(message, f"操作太快了，請約 {int(wait) + 1} 秒後再試。")
+                else:
+                    await netease_music.send(message, music, seen, owner=user.id,
+                                         db=CACHE_FILE.with_name("netease-private.sqlite3"), limit=upload_limit_bytes())
+            continue
         key = normalize_cache_key(url)
         if key in seen:
             continue
@@ -9121,11 +9140,17 @@ async def post_init(application: Application):
     await application.bot.set_my_commands([
         BotCommand("start", "開始使用"),
         BotCommand("help", "使用說明"),
+        BotCommand("music", "網易雲點歌：ID 或關鍵字"),
+        BotCommand("search", "搜尋網易雲歌曲並選歌"),
+        BotCommand("program", "查詢網易雲電台節目"),
         BotCommand("id", "顯示你的 ID"),
     ])
     await application.bot.set_my_commands([
         BotCommand("start", "開始使用"),
         BotCommand("help", "使用說明"),
+        BotCommand("music", "網易雲點歌：ID 或關鍵字"),
+        BotCommand("search", "搜尋網易雲歌曲並選歌"),
+        BotCommand("program", "查詢網易雲電台節目"),
         BotCommand("id", "顯示你的 ID"),
     ], scope=BotCommandScopeAllPrivateChats())
 
@@ -9135,6 +9160,9 @@ async def post_init(application: Application):
     admin_commands = [
         BotCommand("start", "開始使用"),
         BotCommand("help", "使用說明"),
+        BotCommand("music", "網易雲點歌：ID 或關鍵字"),
+        BotCommand("search", "搜尋網易雲歌曲並選歌"),
+        BotCommand("program", "查詢網易雲電台節目"),
         BotCommand("id", "顯示你的 ID"),
         BotCommand("publish", "將上傳的圖片或壓縮檔製作成 Telegraph"),
         BotCommand("cancel_upload", "取消待製作的本機檔案"),
@@ -9174,7 +9202,7 @@ async def post_init(application: Application):
 
 def log_startup_configuration():
     """Print the settings that silently change behaviour, once, at startup."""
-    logger.info("支援站點：X/Twitter、Pixiv、e-hentai")
+    logger.info("支援站點：X/Twitter、Pixiv、e-hentai、網易雲音樂")
     logger.info("e-hentai 成人畫廊建立 Telegraph：%s", TELEGRAPH_ALLOW_ADULT)
     logger.info("其他連結回覆提示：%s", REPLY_UNSUPPORTED_LINKS)
     logger.info("附上原始連結：%s", ATTACH_SOURCE_LINK)
@@ -9261,7 +9289,7 @@ def run_self_check():
     enable_utf8_console()
     print("=== 設定自檢 ===")
     print(f"BOT_TOKEN：{'已設定' if BOT_TOKEN else '缺少'}")
-    print("支援站點：X/Twitter、Pixiv、e-hentai")
+    print("支援站點：X/Twitter、Pixiv、e-hentai、網易雲音樂")
     print(f"其他連結回覆提示：{'是' if REPLY_UNSUPPORTED_LINKS else '否'}")
     print("登入憑證：")
     for line in credential_lines(plain=True):
@@ -9662,6 +9690,8 @@ def main():
     )
 
     # --- Visitor commands ---
+    import netease_music
+    netease_music.register(application, globals())
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CommandHandler("help", help_command))
     # /id is public: a visitor needs their own ID for an admin to whitelist them.
