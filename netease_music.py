@@ -1,5 +1,6 @@
-"""網易雲公開作品資訊；只查詢中繼資料，不取用音訊。"""
+"""網易雲公開作品資訊；音訊僅取自使用者提供的曲庫。"""
 import asyncio
+import unicodedata
 import secrets
 import sqlite3
 import time
@@ -49,7 +50,7 @@ async def resolve(client, ref):
     return ref if ref and ref[0] in LABEL else None
 
 
-async def card(client, ref):
+async def lookup(client, ref):
     kind, number = ref
     path = {"program": f"dj/program/detail?id={number}", "song": f"song/detail/?id={number}&ids=[{number}]",
             "playlist": f"playlist/detail?id={number}&limit=1",
@@ -60,6 +61,13 @@ async def card(client, ref):
     item = data["songs"][0] if kind == "song" else data.get("result") or data[kind]
     if str(item["id"]) != number or not item.get("name"):
         raise ValueError("作品資訊不符")
+    return item
+
+
+async def card(client, ref, item=None):
+    kind, number = ref
+    if item is None:
+        item = await lookup(client, ref)
     title = html.escape(item["name"][:150])
     url = f"{BASE}/{kind}?id={number}"
     lines = [f'<b>{title}</b>', f'網易雲音樂 · {LABEL[kind]}']
@@ -89,22 +97,96 @@ async def card(client, ref):
 LOOKUP_ERRORS = (TimeoutError, httpx.HTTPError, ValueError, KeyError, IndexError, TypeError, AttributeError)
 
 
-async def send(message, ref, seen, *, owner=None, db=None):
+FORMATS = {".mp3", ".m4a", ".flac", ".wav", ".ogg", ".opus", ".aac", ".alac"}
+
+
+def folders(root, uid, private):
+    if private and uid:
+        yield root / str(uid)
+    yield root / "shared"
+
+
+def tracks(folder):
+    # Never follow a link out of a user's library or into another user's directory.
+    if not folder.is_dir() or folder.resolve() != folder.absolute():
+        return
+    for path in folder.iterdir():
+        if (path.suffix.lower() in FORMATS and not path.is_symlink()
+                and path.is_file() and path.stat().st_size):
+            yield path
+
+
+def normalized(value):
+    return " ".join(unicodedata.normalize("NFKC", value).casefold().split())
+
+
+def find_track(dirs, number, item=None):
+    if item is not None:
+        artist = "、".join(a["name"] for a in item["artists"])
+        names = {normalized(f"{artist} - {item['name']}"), normalized(f"{item['name']} - {artist}")}
+    for directory in dirs:
+        matches = []
+        for path in tracks(directory):
+            if item is None:
+                match = path.stem == number or path.stem.startswith(number + " - ")
+            else:
+                match = normalized(path.stem) in names
+            if match:
+                matches.append(path)
+        if matches:
+            return matches[0] if len(matches) == 1 else None
+    return None
+
+
+async def deliver_file(message, path, number, limit):
+    from telegram import InputFile
+    if path.stat().st_size > limit:
+        return await message.reply_text("曲庫中的檔案超過目前 Telegram 上傳限制。")
+    caption = f"{BASE}/song?id={number}"
+    # Stream the existing file; no separate download, temp copy or persistent Telegram cache.
+    with path.open("rb") as stream:
+        if path.suffix.lower() in (".mp3", ".m4a"):
+            try:
+                return await message.reply_audio(
+                    audio=InputFile(stream, filename=path.name, read_file_handle=False),
+                    caption=caption, write_timeout=180)
+            except BadRequest:
+                stream.seek(0)
+        return await message.reply_document(
+            document=InputFile(stream, filename=path.name, read_file_handle=False),
+            caption=caption, write_timeout=180)
+
+
+async def send(message, ref, seen, *, owner=None, db=None, limit=50_000_000):
     try:
-        async with asyncio.timeout(18), httpx.AsyncClient(
+        async with httpx.AsyncClient(
                 timeout=7, headers={"Referer": BASE + "/", "User-Agent": "Mozilla/5.0"}) as client:
-            target = await resolve(client, ref)
+            target = await asyncio.wait_for(resolve(client, ref), 18)
             if not target or target in seen:
                 return
             seen.add(target)
-            if db is not None and owner and target[0] == "song" and message.chat.type == "private":
-                audio = library(db, owner, target[1])
+            item = None
+            if db is not None and owner and target[0] == "song":
+                number = target[1]
+                private = message.chat.type == "private"
+                audio = library(db, owner, number) if private else None
                 if audio:
                     try:
-                        return await message.reply_audio(audio=audio, caption=f"{BASE}/song?id={target[1]}")
+                        return await message.reply_audio(audio=audio, caption=f"{BASE}/song?id={number}")
                     except BadRequest:
                         pass
-            text, cover = await card(client, target)
+                dirs = tuple(folders(db.parent / "music_library", owner, private))
+                path = await asyncio.to_thread(find_track, dirs, number)
+                if not path and any(d.is_dir() for d in dirs):
+                    item = await lookup(client, target)
+                    path = await asyncio.to_thread(find_track, dirs, number, item)
+                if path:
+                    return await deliver_file(message, path, number, limit)
+            text, cover = await card(client, target, item)
+    except TimeoutError:
+        return await message.reply_text("網易雲音樂查詢逾時，請稍後再試。")
+    except OSError:
+        return await message.reply_text("本機曲庫目前無法讀取，請稍後再試。")
     except LOOKUP_ERRORS:
         await message.reply_text("暫時無法取得網易雲音樂作品資訊，請稍後再試。")
         return
@@ -165,7 +247,7 @@ def register(app, runtime):
         return runtime["user_is_allowed"](uid, msg.chat_id, msg.chat.type)
 
     async def deliver(msg, uid, ref):
-        await send(msg, ref, set(), owner=uid, db=db)
+        await send(msg, ref, set(), owner=uid, db=db, limit=runtime.get("upload_limit_bytes", lambda: 50_000_000)())
 
     async def command(update, context):
         msg, uid = update.effective_message, update.effective_user.id
@@ -180,7 +262,9 @@ def register(app, runtime):
             if msg.chat.type != "private":
                 return
             if cmd == "/musicstatus":
-                return await msg.reply_text(f"私人曲庫：{library(db, uid)} 首")
+                root = db.parent / "music_library"
+                counts = await asyncio.to_thread(lambda: [sum(1 for _ in tracks(d)) for d in folders(root, uid, True)])
+                return await msg.reply_text(f"私人曲庫：{counts[0]} 個檔案，另有 {library(db, uid)} 筆綁定。共享曲庫：{counts[1]} 個檔案。")
             if not ref or ref[0] != "song":
                 return await msg.reply_text(f"請輸入 {cmd} 單曲ID")
             if cmd == "/rmcache":

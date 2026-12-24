@@ -26,6 +26,7 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
                  chat=NS(type="private"), chat_id=3, reply_photo=AsyncMock(side_effect=BadRequest("cover")), reply_text=AsyncMock())
         with (patch.object(bot, "user_is_allowed", return_value=True),
               patch.object(bot, "apply_cooldown", return_value=0),
+              patch.object(music, "folders", return_value=()),
               patch.object(music, "card", AsyncMock(return_value=("info","cover"))) as card):
             await bot.handle_message(NS(effective_message=msg,effective_user=NS(id=3)),None)
             self.assertEqual([call.args[1] for call in card.await_args_list],[("song","1"),("song","2")])
@@ -73,3 +74,38 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
             msg.text="/rmcache 1"
             await command(update,NS(args=["1"]))
             self.assertEqual(music.library(db,1),0)
+
+    async def test_disk_delivery_and_isolation(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            db = root / "bot.sqlite3"
+            private, shared = music.folders(root / "music_library", 1, True)
+            private.mkdir(parents=True)
+            shared.mkdir()
+            file = private / "42.mp3"
+            file.write_bytes(b"fixture")
+            sent = []
+            async def receive(**kw):
+                sent.append((kw.get("audio") or kw["document"]).input_file_content.read())
+            msg = NS(chat=NS(type="private"), reply_audio=receive, reply_document=receive,
+                     reply_text=AsyncMock(), reply_photo=AsyncMock())
+            ref = ("song","42")
+            with patch.object(music,"lookup",AsyncMock(return_value={"name":"Test","artists":[{"name":"Artist"}]})) as lookup:
+                await music.send(msg,ref,set(),owner=1,db=db)
+                lookup.assert_not_awaited()
+                await music.send(msg,ref,set(),owner=1,db=db,limit=1)
+                msg.reply_text.assert_awaited_once()
+                with patch.object(music,"card",AsyncMock(return_value=("info",None))):
+                    await music.send(msg,ref,set(),owner=2,db=db)
+                    msg.chat.type = "supergroup"
+                    await music.send(msg,ref,set(),owner=1,db=db)
+                    self.assertEqual(sent,[b"fixture"])
+                    (shared / "Artist - Test.flac").write_bytes(b"shared")
+                    await music.send(msg,ref,set(),owner=1,db=db)
+                    self.assertEqual(sent,[b"fixture",b"shared"])
+                    (shared / "Test - Artist.wav").write_bytes(b"other")
+                    await music.send(msg,ref,set(),owner=1,db=db)
+                    self.assertEqual(len(sent),2)
+                self.assertEqual(file.read_bytes(),b"fixture")

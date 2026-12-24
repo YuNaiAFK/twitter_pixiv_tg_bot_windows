@@ -3481,7 +3481,7 @@ def commands_hint(user_id: int | None = None) -> str:
     ) if user_id is not None and user_is_admin(user_id) else ""
     return (
         "直接把連結傳給我就行：\n"
-        "• 網易雲：/music 歌曲ID、/netease 關鍵字、/search 搜尋、/program 節目ID。私聊回覆自傳音訊用 /bindmusic 歌曲ID，/musicstatus 查看數量，/rmcache 歌曲ID 解除綁定。\n"
+        "• 網易雲：/music 歌曲ID、/netease 關鍵字、/search 搜尋、/program 節目ID。自動比對本機曲庫，/musicstatus 查看數量，/rmcache 歌曲ID 解除綁定。\n"
         "• X/Twitter 連結：圖片傳回聊天\n"
         f"• Pixiv 連結：傳送原圖檔案（單個作品最多 {MAX_FILES} 張）\n"
         "• e-hentai 連結：整理成 Telegraph 頁面，附標籤分類\n"
@@ -4048,7 +4048,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         msg, uid = update.effective_message, update.effective_user.id
         if user_is_allowed(uid, msg.chat_id, msg.chat.type):
             await netease_music.send(msg, ("song", context.args[0]), set(), owner=uid,
-                                     db=CACHE_FILE.with_name("netease-private.sqlite3"))
+                                     db=CACHE_FILE.with_name("netease-private.sqlite3"), limit=upload_limit_bytes())
         return
     await update.effective_message.reply_text(
         "你好！我是連結解析機器人，支援 X、Pixiv、EH 與網易雲音樂。\n\n" + commands_hint(getattr(update.effective_user, "id", None)),
@@ -8878,7 +8878,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     await send_status(message, f"操作太快了，請約 {int(wait) + 1} 秒後再試。")
                 else:
                     await netease_music.send(message, music, seen, owner=user.id,
-                                         db=CACHE_FILE.with_name("netease-private.sqlite3"))
+                                         db=CACHE_FILE.with_name("netease-private.sqlite3"), limit=upload_limit_bytes())
             continue
         key = normalize_cache_key(url)
         if key in seen:
