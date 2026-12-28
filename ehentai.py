@@ -1161,6 +1161,17 @@ def reader_base():
     return os.getenv("EH_READER_URL", "").strip().rstrip("/")
 
 
+def instant_view_url(url: str) -> str:
+    """Only wrap this installation's reader pages, never the stored edit URL."""
+    base = reader_base()
+    rhash = os.getenv("EH_READER_IV_RHASH", "").strip()
+    if not base or not re.fullmatch(r"[A-Za-z0-9_-]+", rhash):
+        return ""
+    if not re.fullmatch(re.escape(base) + r"/[a-f0-9]{32}", url):
+        return ""
+    return "https://t.me/iv?" + urllib.parse.urlencode({"url": url, "rhash": rhash})
+
+
 def _reader_post(gallery, images, timeout, client, path=""):
     import httpx
 

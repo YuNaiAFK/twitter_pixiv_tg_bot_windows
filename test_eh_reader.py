@@ -33,6 +33,19 @@ class ReaderTest(unittest.TestCase):
         client.get.return_value.text = "".join(f'<img src="{url}">' for url in ordered)
         self.assertEqual(eh.telegraph_page_images("a"*32, reader=True, http_client=client), ordered)
 
+    def test_instant_view_only_for_reader(self):
+        from urllib.parse import parse_qs, urlsplit
+        page = "https://reader.example/" + "a"*32
+        with patch.dict(os.environ, EH_READER_IV_RHASH="test123"):
+            link = urlsplit(eh.instant_view_url(page))
+            self.assertEqual((link.netloc, link.path), ("t.me", "/iv"))
+            self.assertEqual(parse_qs(link.query), {"url": [page], "rhash": ["test123"]})
+            for other in ("https://telegra.ph/old", page + "?key=x", page.replace(".example", ".example.org")):
+                self.assertFalse(eh.instant_view_url(other))
+        for value in ("", "bad&url=x"):
+            with patch.dict(os.environ, EH_READER_IV_RHASH=value):
+                self.assertFalse(eh.instant_view_url(page))
+
     def test_fail_closed(self):
         gallery = eh.EhentaiGallery(url="https://example.org", title="測試")
         client = Mock()

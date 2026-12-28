@@ -1,0 +1,5 @@
+~version: "2.1"
+?path: ^/[0-9a-f]{32}$
+?exists: //main//img
+title: //header/h1
+body: //main
