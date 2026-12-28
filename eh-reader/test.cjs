@@ -16,6 +16,12 @@ async function test(){
   const html=await (await mf.dispatchFetch(result.url)).text()
   assert.match(html,/沿岸散步 &lt;春&gt;/)
   assert.match(html,/01.jpg/)
+  const app = 'https://reader.example/app'
+  const opened = await mf.dispatchFetch(app+'?tgWebAppStartParam='+result.path)
+  assert.equal(await opened.text(),html)
+  assert.match(opened.headers.get('Content-Security-Policy'),/web.telegram.org/)
+  assert.match(await (await mf.dispatchFetch(app)).text(),/從聊天開啟畫廊/)
+  assert.match(await (await mf.dispatchFetch(app+'?tgWebAppStartParam=bad')).text(),/找不到這份畫廊/)
   assert.ok(!html.includes(token))
   if(process.env.PREVIEW) fs.writeFileSync(process.env.PREVIEW,html)
   assert.equal((await post(content.replace("01.jpg","02.jpg"),"editPage/"+result.path)).status,200)

@@ -1161,6 +1161,16 @@ def reader_base():
     return os.getenv("EH_READER_URL", "").strip().rstrip("/")
 
 
+def mini_app_url(url: str) -> str:
+    """Only expose the public page ID to Telegram, never the writer token."""
+    username = os.getenv("EH_READER_MINI_APP", "").strip().removeprefix("@")
+    base = reader_base()
+    if not base or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{4,31}", username):
+        return ""
+    match = re.fullmatch(re.escape(base) + r"/([a-f0-9]{32})", url)
+    return f"https://t.me/{username}?startapp={match[1]}" if match else ""
+
+
 def instant_view_url(url: str) -> str:
     """Only wrap this installation's reader pages, never the stored edit URL."""
     base = reader_base()

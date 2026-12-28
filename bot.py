@@ -5879,9 +5879,9 @@ def build_gallery_info(gallery, telegraph_url: str = "", *, html: bool = False) 
         title = out(gallery.title)
         if html and telegraph_url:
             href = escape_html(telegraph_url).replace('"', "&quot;")
-            iv = ehentai.instant_view_url(telegraph_url)
-            if iv:
-                lines.append(f'預覽：<a href="{escape_html(iv)}">{title}</a> · <a href="{href}">原始網頁</a>')
+            preview = ehentai.mini_app_url(telegraph_url) or ehentai.instant_view_url(telegraph_url)
+            if preview:
+                lines.append(f'預覽：<a href="{escape_html(preview)}">{title}</a> · <a href="{href}">原始網頁</a>')
             else:
                 lines.append(f'預覽: <a href="{href}">{title}</a>')
         else:

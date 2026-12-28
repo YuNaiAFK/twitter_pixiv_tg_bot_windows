@@ -46,6 +46,17 @@ class ReaderTest(unittest.TestCase):
             with patch.dict(os.environ, EH_READER_IV_RHASH=value):
                 self.assertFalse(eh.instant_view_url(page))
 
+    @patch.dict(os.environ, EH_READER_MINI_APP="@Reader_bot")
+    def test_mini_app_link(self):
+        key = "b"*32
+        page = "https://reader.example/" + key
+        self.assertEqual(eh.mini_app_url(page), "https://t.me/Reader_bot?startapp=" + key)
+        for other in ("https://telegra.ph/old", page+"?token=x", page.replace(".example", ".example.org")):
+            self.assertEqual(eh.mini_app_url(other), "")
+        for value in ("", "bad?query", "other/bot"):
+            with patch.dict(os.environ, EH_READER_MINI_APP=value):
+                self.assertEqual(eh.mini_app_url(page), "")
+
     def test_fail_closed(self):
         gallery = eh.EhentaiGallery(url="https://example.org", title="測試")
         client = Mock()
