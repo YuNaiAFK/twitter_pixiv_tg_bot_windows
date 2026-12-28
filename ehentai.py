@@ -1530,7 +1530,8 @@ def telegraph_page_images(path: str, *, timeout: float = 20.0, http_client=None,
         # The page includes Telegram's own image proxy in some renderings; it is not the gallery.
         if "t.me/" in src:
             continue
-        if src not in seen:
+        # 自建閱讀頁的不同頁碼可能共用同一張圖，不能按網址合併。
+        if reader or src not in seen:
             seen.add(src)
             found.append(src)
     return found

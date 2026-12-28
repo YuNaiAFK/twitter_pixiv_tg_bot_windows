@@ -25,6 +25,14 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(eh.telegraph_page_images(key, reader=True, http_client=client), urls)
         client.get.assert_called_once_with(page.url)
 
+    def test_shared_image_preserves_both_pages(self):
+        client = Mock()
+        client.get.return_value.status_code = 200
+        urls = ["https://img.example/1.jpg", "https://img.example/2.jpg"]
+        ordered = urls + urls[:1]
+        client.get.return_value.text = "".join(f'<img src="{url}">' for url in ordered)
+        self.assertEqual(eh.telegraph_page_images("a"*32, reader=True, http_client=client), ordered)
+
     def test_fail_closed(self):
         gallery = eh.EhentaiGallery(url="https://example.org", title="測試")
         client = Mock()
