@@ -1154,6 +1154,44 @@ def _telegraph_post(
             client.close()
 
 
+READER_MARKER = "eh-reader:v1"
+
+
+def reader_base():
+    return os.getenv("EH_READER_URL", "").strip().rstrip("/")
+
+
+def _reader_post(gallery, images, timeout, client, path=""):
+    import httpx
+
+    base = reader_base()
+    token = os.getenv("EH_READER_TOKEN", "").strip()
+    if not re.fullmatch(r"https://[a-zA-Z0-9.-]+", base) or len(token) < 32:
+        raise TelegraphError("請檢查 EH_READER_URL 與 EH_READER_TOKEN")
+    if path and not re.fullmatch("[0-9a-f]{32}", path):
+        raise TelegraphError("閱讀頁路徑無效")
+    nodes = build_telegraph_content(gallery, [])
+    nodes.extend(_node("img", [], {"src": url}) for url in (images or []))
+    content = json.dumps(nodes, ensure_ascii=False, separators=(",", ":"))
+    if len(content.encode()) > 131072:
+        raise TelegraphError("閱讀頁內容超過 128 KiB，未發布不完整的畫廊")
+    endpoint = "/editPage/" + path if path else "/createPage"
+    data = dict(title=(gallery.title or "未命名畫廊")[:256], content=content, access_token=token)
+    session = client or httpx.Client(**http_client_kwargs(timeout))
+    try:
+        response = session.post(base + endpoint, data=data, follow_redirects=False)
+        result = response.json()
+        key = result["result"]["path"]
+        if not result.get("ok") or not re.fullmatch("[0-9a-f]{32}", key) or (path and path != key):
+            raise ValueError
+        return TelegraphPage(url=base + "/" + key, path=key, access_token=READER_MARKER)
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+        raise TelegraphError("自建閱讀頁發布失敗，請檢查 Worker、D1 與寫入密鑰") from exc
+    finally:
+        if client is None:
+            session.close()
+
+
 def create_telegraph_page(
     gallery: EhentaiGallery,
     image_urls: Sequence[str] | None = None,
@@ -1179,6 +1217,9 @@ def create_telegraph_page(
     second page at a different URL.
     """
     import httpx
+
+    if reader_base():
+        return _reader_post(gallery, image_urls, timeout, http_client)
 
     # Telegraph requires both names to be non-empty.
     resolved_author = (author_name or "e-hentai")
@@ -1438,7 +1479,7 @@ class TelegraphPageMissing(EhentaiError):
 
 
 def telegraph_page_images(path: str, *, timeout: float = 20.0, http_client=None,
-                          raise_if_missing: bool = False) -> list[str]:
+                          reader=False, raise_if_missing: bool = False) -> list[str]:
     """
     The image URLs a published Telegraph page embeds, in page order.
 
@@ -1461,7 +1502,8 @@ def telegraph_page_images(path: str, *, timeout: float = 20.0, http_client=None,
     client = http_client or httpx.Client(**http_client_kwargs(timeout))
     owns_client = http_client is None
     try:
-        response = client.get(f"https://telegra.ph/{path.lstrip('/')}")
+        base = reader_base() if reader else "https://telegra.ph"
+        response = client.get(f"{base}/{path.lstrip('/')}")
         if raise_if_missing and response.status_code in {404, 410}:
             raise TelegraphPageMissing(f"Telegraph 頁面不存在（HTTP {response.status_code}）")
         if response.status_code >= 400:
@@ -1482,7 +1524,7 @@ def telegraph_page_images(path: str, *, timeout: float = 20.0, http_client=None,
         src = html.unescape(match.group(1)).strip()
         if not src:
             continue
-        src = urllib.parse.urljoin(f"https://telegra.ph/{path.lstrip('/')}", src)
+        src = urllib.parse.urljoin(f"{base}/{path.lstrip('/')}", src)
         if not src.lower().startswith(("http://", "https://")):
             continue
         # The page includes Telegram's own image proxy in some renderings; it is not the gallery.
@@ -1558,6 +1600,10 @@ def edit_telegraph_page(
     ``author_name`` is not a parameter: the page already has one and Telegraph takes it from the
     page when it is omitted, so it cannot be changed here by accident.
     """
+    if page.access_token == READER_MARKER:
+        if not page.path or page.url != reader_base() + "/" + page.path:
+            raise TelegraphError("自建閱讀頁與目前網域不符")
+        return _reader_post(gallery, image_urls, timeout, http_client, page.path)
     if not page.path or not page.access_token:
         raise TelegraphError("這個頁面沒有可用的編輯憑證，無法保留原網址")
 

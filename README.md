@@ -1,5 +1,8 @@
 # X／Twitter、Pixiv 與 e-hentai Telegram 機器人（Windows）
 
+**EH 自建閱讀頁**：可用 [Cloudflare Workers ＋ D1 部署指南](eh-reader/README.md) 取代 EH 新建的 Telegraph 頁面。圖片沿用現有圖床，未設定時仍使用 Telegraph。
+
+
 傳送作品連結即可取得圖片與影片；也可將本機圖片或壓縮檔整理成 Telegraph 頁面。
 
 **Windows 為主專案，Android 為移植版本。** 兩者各自部署，共用功能同步維護。
